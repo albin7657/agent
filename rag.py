@@ -63,6 +63,18 @@ SYNONYMS: dict[str, list[str]] = {
     "rebook": ["re-seated", "needs_rebooking", "r5-relaxed", "r8", "r9"],
     "reseat": ["re-seated", "r5-relaxed", "r8"],
     "move": ["re-seated", "r5-relaxed", "r8"],
+    "combine": ["combined", "combination", "adjacent", "pushed", "together", "r11"],
+    "combined": ["combination", "adjacent", "pushed", "together", "r11"],
+    "join": ["combined", "adjacent", "pushed", "together", "r11"],
+    "merge": ["combined", "adjacent", "pushed", "together", "r11"],
+    "push": ["pushed", "together", "adjacent", "r11"],
+    "together": ["pushed", "adjacent", "combined", "r11"],
+    "group": ["party", "combined", "r1", "r11"],
+    "unblock": ["removed", "block", "retried", "r12"],
+    "reopen": ["removed", "block", "retried", "r12"],
+    "fixed": ["removed", "block", "retried", "r12"],
+    "change": ["changing", "original", "r12"],
+    "modify": ["changing", "original", "r12"],
 }
 
 
@@ -202,7 +214,7 @@ class SimpleRulesRAG:
         q_norm = math.sqrt(sum(v * v for v in q_vec.values())) or 1.0
         q_vec = {k: v / q_norm for k, v in q_vec.items()}
 
-        explicit_ids = set(re.findall(r"\br(?:10|[1-9])(?:-relaxed)?\b", query.lower()))
+        explicit_ids = set(re.findall(r"\br\d+(?:-relaxed)?\b", query.lower()))
 
         results: list[RetrievedChunk] = []
         for chunk, d_vec in zip(self.chunks, self._doc_vecs):

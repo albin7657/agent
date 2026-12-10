@@ -29,7 +29,8 @@ const els = {
   popGuestName: document.getElementById("popGuestName"),
   popParty: document.getElementById("popParty"),
   popTime: document.getElementById("popTime"),
-  popOccupiedActions: document.getElementById("popOccupiedActions"),
+  popActions: document.getElementById("popActions"),
+  popBlocksList: document.getElementById("popBlocksList"),
   btnPopCancel: document.getElementById("btnPopCancel"),
   btnPopBlockToggle: document.getElementById("btnPopBlockToggle"),
   popBlockForm: document.getElementById("popBlockForm"),
@@ -47,7 +48,7 @@ function esc(str) {
 }
 
 function formatRefs(str) {
-  return esc(str).replace(/\b(R(?:10|[1-9])(?:-relaxed)?)\b/g, '<span class="rule-ref">$1</span>');
+  return esc(str).replace(/\b(R\d+(?:-relaxed)?)\b/g, '<span class="rule-ref">$1</span>');
 }
 
 async function api(path, options = {}) {
@@ -57,9 +58,35 @@ async function api(path, options = {}) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || "Request failed");
+    const detail = Array.isArray(err.detail) ? err.detail.map(d => d.msg).join("; ") : err.detail;
+    throw new Error(detail || "Request failed");
   }
   return res.json();
+}
+
+// Every mutating call carries the time the floor is being inspected at, so the
+// server answers with the floor at *that* time and the 3D view never silently
+// jumps to a different time slot (which made new blocks look like they vanished).
+async function post(path, body = {}) {
+  return api(path, {
+    method: "POST",
+    body: JSON.stringify({ ...body, view_time: currentInspectTime }),
+  });
+}
+
+// Run an action, render its state, and surface any error in the chat.
+async function act(fn) {
+  try {
+    await fn();
+  } catch (err) {
+    appendAgent({ reply: `Error: ${err.message}` });
+  }
+}
+
+function setInspectTime(time) {
+  if (!time) return;
+  currentInspectTime = time;
+  els.timeSelect.value = time;
 }
 
 // Initialize 3D Three.js Scene
@@ -72,11 +99,14 @@ const floor3d = new FloorScene(document.getElementById("floorCanvas"), {
     }
     els.hoverId.textContent = `${table.id} (${table.seats}p)`;
     if (table.state === "occupied" && table.holder) {
-      els.hoverDetail.textContent = `${table.holder.name}, party of ${table.holder.party} · ${table.holder.start}–${table.holder.end}`;
+      const combo = table.holder.tables && table.holder.tables.length > 1 ? ` · combined ${table.holder.tables.join("+")}` : "";
+      els.hoverDetail.textContent = `${table.holder.name}, party of ${table.holder.party} · ${table.holder.start}–${table.holder.end}${combo}`;
     } else if (table.state === "blocked") {
       els.hoverDetail.textContent = table.reason;
+    } else if (table.blocks && table.blocks.length) {
+      els.hoverDetail.textContent = `Free now · blocked later ${table.blocks.map(b => `${b.start}–${b.end}`).join(", ")}`;
     } else {
-      els.hoverDetail.textContent = "Free · click to ask availability";
+      els.hoverDetail.textContent = "Free · click to book or block";
     }
   },
   onSelect: (table) => {
@@ -95,32 +125,71 @@ function closeTablePopover() {
   els.tablePopover.setAttribute("aria-hidden", "true");
 }
 
-function openTablePopover(table) {
+function openTablePopover(table, { keepForms = false } = {}) {
+  const sameTable = selectedTableId === table.id;
   selectedTableId = table.id;
   floor3d.setSelected(table.id);
   els.popTableId.textContent = table.id;
   els.popTableSeats.textContent = `${table.seats} seats`;
-  els.popTime.value = currentInspectTime;
-  els.popBlockForm.hidden = true;
-
-  if (table.state === "free") {
-    els.popTableStatus.textContent = `Free at ${currentInspectTime}. Reserve via R1–R7:`;
-    els.popParty.value = table.seats;
-    els.popBookForm.hidden = false;
-    els.popOccupiedActions.hidden = true;
-    setTimeout(() => els.popGuestName.focus(), 60);
-  } else if (table.state === "occupied" && table.holder) {
-    els.popTableStatus.textContent = `Held by ${table.holder.id} (${table.holder.name}, party of ${table.holder.party}) · ${table.holder.start}–${table.holder.end}`;
-    els.popBookForm.hidden = true;
-    els.popOccupiedActions.hidden = false;
-  } else {
-    els.popTableStatus.textContent = `Blocked · ${table.reason}`;
-    els.popBookForm.hidden = true;
-    els.popOccupiedActions.hidden = true;
+  if (!(keepForms && sameTable)) {
+    els.popTime.value = currentInspectTime;
+    els.popBlockForm.hidden = true;
+    els.popBlockStart.value = currentInspectTime;
+    els.popBlockEnd.value = "22:00";
   }
+
+  const isFree = table.state === "free";
+  const isOccupied = table.state === "occupied" && table.holder;
+
+  if (isFree) {
+    els.popTableStatus.textContent = `Free at ${currentInspectTime}. Reserve (R1–R7, R11 picks the best table):`;
+    if (!(keepForms && sameTable)) els.popParty.value = Math.min(table.seats, 20);
+    els.popBookForm.hidden = false;
+  } else if (isOccupied) {
+    const combo = table.holder.tables && table.holder.tables.length > 1
+      ? ` · combined tables ${table.holder.tables.join("+")}` : "";
+    els.popTableStatus.textContent = `Held by ${table.holder.id} (${table.holder.name}, party of ${table.holder.party}) · ${table.holder.start}–${table.holder.end}${combo}`;
+    els.popBookForm.hidden = true;
+  } else {
+    els.popTableStatus.textContent = `Blocked at ${currentInspectTime} · ${table.reason}`;
+    els.popBookForm.hidden = true;
+  }
+
+  // Every block on this table tonight, each removable.
+  const blocks = table.blocks || [];
+  els.popBlocksList.hidden = blocks.length === 0;
+  els.popBlocksList.innerHTML = blocks.map(b => `
+    <div class="popover-block-item">
+      <span>Blocked ${esc(b.start)}–${esc(b.end)} · ${esc(b.reason)}</span>
+      <button type="button" class="mini-link btn-unblock" data-tid="${esc(table.id)}" data-kid="${esc(b.id)}">Unblock</button>
+    </div>
+  `).join("");
+  bindUnblockButtons(els.popBlocksList);
+
+  els.btnPopCancel.hidden = !isOccupied;
+  els.popActions.classList.toggle("single", !isOccupied);
 
   els.tablePopover.classList.add("open");
   els.tablePopover.setAttribute("aria-hidden", "false");
+}
+
+function bindUnblockButtons(root) {
+  root.querySelectorAll(".btn-unblock").forEach(btn => {
+    btn.addEventListener("click", () => unblock(btn.dataset.tid, btn.dataset.kid));
+  });
+}
+
+function unblock(tableId, blockId = null) {
+  return act(async () => {
+    const data = await post("/api/unblock", { table_id: tableId, block_id: blockId });
+    renderState(data.state);
+    const removed = data.removed.map(b => `${b.table_id} ${b.start}–${b.end} (${b.reason})`).join("; ");
+    const moved = data.decisions.map(d => d.explanation).join("\n\n");
+    appendAgent({
+      reply: `Unblocked ${removed}.` + (moved ? `\n\nPer R12, flagged bookings were re-seated:\n\n${moved}` : ""),
+      decisions: data.decisions,
+    });
+  });
 }
 
 function clearEmptyState() {
@@ -129,15 +198,20 @@ function clearEmptyState() {
 }
 
 function showEmptyState() {
+  const suggestions = [
+    "Book a table for 4 for Maya at 7pm",
+    "What times are free for 12 people?",
+    "Is there a table for 2 at 19:30?",
+    "Block T3 from 17:00 to 22:00 because broken leg",
+    "What can you do?",
+  ];
   els.chatMessages.innerHTML = `
     <div class="empty-state">
       <div class="empty-eyebrow">Zero-Hallucination Concierge</div>
       <h1>Grounded booking intelligence, live in space.</h1>
-      <p>Policy answers retrieve directly from <code>RULES.md</code>; table allocations run deterministically through <code>R1–R10</code>.</p>
+      <p>Policy answers retrieve directly from <code>RULES.md</code>; table allocations (including combined tables for groups of 9–20) run deterministically through <code>R1–R12</code>.</p>
       <div class="suggestions">
-        <button class="suggest-btn" data-q="Book a table for 4 for Maya at 19:00">Book a table for 4 for Maya at 19:00</button>
-        <button class="suggest-btn" data-q="Why can't a couple take the 8-top?">Why can't a couple take the 8-top?</button>
-        <button class="suggest-btn" data-q="Block T3 from 17:00 to 22:00 because broken leg">Block T3 from 17:00 to 22:00 because broken leg</button>
+        ${suggestions.map(q => `<button class="suggest-btn" data-q="${esc(q)}">${esc(q)}</button>`).join("")}
       </div>
     </div>
   `;
@@ -167,8 +241,9 @@ function appendThinking() {
 
 function pulseFromDecisions(decisions = []) {
   for (const d of decisions) {
-    if (d.booking && d.booking.table_id) {
-      floor3d.pulseTable(d.booking.table_id, d.kind === "blocked" ? "blocked" : "occupied");
+    const ids = (d.booking && (d.booking.table_ids || [d.booking.table_id])) || [];
+    for (const id of ids) {
+      if (id) floor3d.pulseTable(id, "occupied");
     }
   }
 }
@@ -232,20 +307,24 @@ function appendAgent(payload) {
 }
 
 async function runQuickAction(qa) {
-  try {
+  if (qa.type === "chat") {
+    await sendMessage(qa.message);
+    return;
+  }
+  if (qa.type === "unblock") {
+    await unblock(qa.table_id, qa.block_id || null);
+    return;
+  }
+  await act(async () => {
     const path = qa.type === "rebook" ? "/api/rebook" : "/api/book";
     const body = qa.type === "rebook"
       ? { booking_id: qa.booking_id, time: qa.time }
       : { name: qa.name, party: qa.party, time: qa.time };
-
-    const data = await api(path, { method: "POST", body: JSON.stringify(body) });
-    currentInspectTime = qa.time;
-    els.timeSelect.value = qa.time;
+    setInspectTime(qa.time);
+    const data = await post(path, body);
     renderState(data.state);
     appendAgent({ reply: data.decision.explanation, decisions: [data.decision] });
-  } catch (err) {
-    appendAgent({ reply: `Error: ${err.message}` });
-  }
+  });
 }
 
 function renderState(state) {
@@ -255,9 +334,11 @@ function renderState(state) {
       els.timeSelect.add(new Option(s, s));
       els.popTime.add(new Option(s, s));
     });
-    els.timeSelect.value = currentInspectTime;
-    els.popTime.value = currentInspectTime;
+    els.popParty.max = state.max_party || 20;
   }
+  // Keep the dropdown and the rendered floor on the same time, always.
+  els.timeSelect.value = state.inspect_time;
+  currentInspectTime = state.inspect_time;
 
   els.windowLabel.textContent = `${state.inspect_time} – ${state.inspect_window_end}`;
   els.bookingCount.textContent = state.bookings.length;
@@ -265,7 +346,7 @@ function renderState(state) {
 
   if (selectedTableId) {
     const updatedTable = state.tables.find(t => t.id === selectedTableId);
-    if (updatedTable) openTablePopover(updatedTable);
+    if (updatedTable) openTablePopover(updatedTable, { keepForms: true });
   }
 
   const items = [];
@@ -306,7 +387,10 @@ function renderState(state) {
           <span><strong>${esc(blk.table_id)}</strong> blocked</span>
           <span class="muted">${esc(blk.start)}–${esc(blk.end)}</span>
         </div>
-        <div class="muted">${esc(blk.reason)}</div>
+        <div class="drawer-row muted">
+          <span>${esc(blk.reason)}</span>
+          <button class="mini-link btn-unblock" data-tid="${esc(blk.table_id)}" data-kid="${esc(blk.id)}">Unblock</button>
+        </div>
       </div>
     `);
   }
@@ -314,28 +398,30 @@ function renderState(state) {
   els.bookingsList.innerHTML = items.join("");
 
   els.bookingsList.querySelectorAll(".btn-cancel").forEach(btn => {
-    btn.addEventListener("click", async () => {
-      const data = await api("/api/cancel", {
-        method: "POST",
-        body: JSON.stringify({ booking_id: btn.dataset.bid }),
-      });
+    btn.addEventListener("click", () => act(async () => {
+      const data = await post("/api/cancel", { booking_id: btn.dataset.bid });
       renderState(data.state);
       appendAgent({ reply: data.decision.explanation, decisions: [data.decision] });
-    });
+    }));
   });
 
   els.bookingsList.querySelectorAll(".btn-rebook").forEach(btn => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", () => act(async () => {
       const bid = btn.dataset.bid;
       const sel = els.bookingsList.querySelector(`.rebook-select[data-bid="${bid}"]`);
-      const data = await api("/api/rebook", {
-        method: "POST",
-        body: JSON.stringify({ booking_id: bid, time: sel.value }),
-      });
+      const data = await post("/api/rebook", { booking_id: bid, time: sel.value });
       renderState(data.state);
-      appendAgent({ reply: data.decision.explanation, decisions: [data.decision] });
-    });
+      appendAgent({
+        reply: data.decision.explanation,
+        decisions: [data.decision],
+        quick_actions: (data.decision.alternatives || []).map(alt => ({
+          type: "rebook", label: `Rebook ${bid} at ${alt}`, booking_id: bid, time: alt,
+        })),
+      });
+    }));
   });
+
+  bindUnblockButtons(els.bookingsList);
 }
 
 async function refreshState() {
@@ -350,13 +436,10 @@ async function sendMessage(text) {
   els.chatInput.value = "";
   const thinkingEl = appendThinking();
   try {
-    const data = await api("/api/chat", {
-      method: "POST",
-      body: JSON.stringify({ message: trimmed, session_id: sessionId }),
-    });
+    const data = await post("/api/chat", { message: trimmed, session_id: sessionId });
     thinkingEl.remove();
     appendAgent(data.agent);
-    await refreshState();
+    renderState(data.state);
   } catch (err) {
     thinkingEl.remove();
     appendAgent({ reply: `Error: ${err.message}` });
@@ -409,20 +492,16 @@ document.getElementById("btnResetCam").addEventListener("click", () => {
   floor3d.resetCamera();
 });
 
-els.popBookForm.addEventListener("submit", async (e) => {
+els.popBookForm.addEventListener("submit", (e) => {
   e.preventDefault();
   const name = els.popGuestName.value.trim();
   const party = Number(els.popParty.value);
   const time = els.popTime.value;
   if (!name) return;
-  try {
-    const data = await api("/api/book", {
-      method: "POST",
-      body: JSON.stringify({ name, party, time }),
-    });
+  act(async () => {
+    setInspectTime(time);
+    const data = await post("/api/book", { name, party, time });
     els.popGuestName.value = "";
-    currentInspectTime = time;
-    els.timeSelect.value = time;
     renderState(data.state);
     appendAgent({
       reply: data.decision.explanation,
@@ -435,49 +514,48 @@ els.popBookForm.addEventListener("submit", async (e) => {
         time: alt,
       })),
     });
-  } catch (err) {
-    appendAgent({ reply: `Error: ${err.message}` });
-  }
+  });
 });
 
-els.btnPopCancel.addEventListener("click", async () => {
+els.btnPopCancel.addEventListener("click", () => {
   if (!selectedTableId || !latestState) return;
   const table = latestState.tables.find(t => t.id === selectedTableId);
   if (!table || !table.holder) return;
-  const data = await api("/api/cancel", {
-    method: "POST",
-    body: JSON.stringify({ booking_id: table.holder.id }),
+  act(async () => {
+    const data = await post("/api/cancel", { booking_id: table.holder.id });
+    renderState(data.state);
+    appendAgent({ reply: data.decision.explanation, decisions: [data.decision] });
   });
-  renderState(data.state);
-  appendAgent({ reply: data.decision.explanation, decisions: [data.decision] });
 });
 
 els.btnPopBlockToggle.addEventListener("click", () => {
   els.popBlockForm.hidden = !els.popBlockForm.hidden;
 });
 
-els.popBlockForm.addEventListener("submit", async (e) => {
+els.popBlockForm.addEventListener("submit", (e) => {
   e.preventDefault();
   if (!selectedTableId) return;
+  const tableId = selectedTableId;
   const start = els.popBlockStart.value;
   const end = els.popBlockEnd.value;
   const reason = els.popBlockReason.value.trim() || "blocked";
-  try {
-    const data = await api("/api/block", {
-      method: "POST",
-      body: JSON.stringify({ table_id: selectedTableId, start, end, reason }),
-    });
-    floor3d.pulseTable(selectedTableId, "blocked");
+  act(async () => {
+    const data = await post("/api/block", { table_id: tableId, start, end, reason });
+    floor3d.pulseTable(tableId, "blocked");
     renderState(data.state);
+    els.popBlockForm.hidden = true;
+    const shown = data.state.tables.find(t => t.id === tableId);
+    const note = shown && shown.state !== "blocked"
+      ? `\n\nNote: the floor shows ${data.state.inspect_time}–${data.state.inspect_window_end}, which this block does not overlap, so ${tableId} still looks free here. Pick a time inside ${start}–${end} to see it blocked.`
+      : "";
     appendAgent({
-      reply: data.decisions.length
-        ? data.decisions.map(d => d.explanation).join("\n\n")
-        : `Blocked ${selectedTableId} (${start}–${end}, ${reason}). No bookings overlapped (R8).`,
+      reply: (data.decisions.length
+        ? `Blocked ${tableId} (${start}–${end}, ${reason}).\n\n` + data.decisions.map(d => d.explanation).join("\n\n")
+        : `Blocked ${tableId} (${start}–${end}, ${reason}). No bookings overlapped (R8).`) + note,
       decisions: data.decisions,
+      quick_actions: [{ type: "unblock", label: `Undo: unblock ${tableId}`, table_id: tableId }],
     });
-  } catch (err) {
-    appendAgent({ reply: `Error: ${err.message}` });
-  }
+  });
 });
 
 els.chatForm.addEventListener("submit", (e) => {
@@ -485,41 +563,35 @@ els.chatForm.addEventListener("submit", (e) => {
   sendMessage(els.chatInput.value);
 });
 
-els.timeSelect.addEventListener("change", async () => {
+els.timeSelect.addEventListener("change", () => act(async () => {
   currentInspectTime = els.timeSelect.value;
   await refreshState();
-});
+}));
 
-document.getElementById("btnDemo").addEventListener("click", async () => {
-  const data = await api("/api/scenario/demo", {
-    method: "POST",
-    body: JSON.stringify({ include_disruptions: false }),
-  });
+document.getElementById("btnDemo").addEventListener("click", () => act(async () => {
+  const data = await post("/api/scenario/demo", { include_disruptions: false });
   renderState(data.state);
   appendAgent({ reply: "Loaded evening demo (Ana, Ben, Cho, Dev, Eve).", decisions: data.decisions });
-});
+}));
 
-document.getElementById("btnDemoDisrupt").addEventListener("click", async () => {
-  const data = await api("/api/scenario/demo", {
-    method: "POST",
-    body: JSON.stringify({ include_disruptions: true }),
-  });
+document.getElementById("btnDemoDisrupt").addEventListener("click", () => act(async () => {
+  const data = await post("/api/scenario/demo", { include_disruptions: true });
   renderState(data.state);
   appendAgent({
-    reply: "Simulated disruptions: T3 broken leg, T6 private party (Ben moved to T6 first per R5-relaxed, then flagged R9).",
+    reply: "Simulated disruptions: T3 broken leg, T6 private party (Ben moved to T6 first per R5-relaxed, then flagged R9). Unblock T3 to see R12 re-seat him.",
     decisions: data.decisions,
   });
-});
+}));
 
-document.getElementById("btnReset").addEventListener("click", async () => {
-  const data = await api("/api/reset", { method: "POST" });
+document.getElementById("btnReset").addEventListener("click", () => act(async () => {
+  const data = await post("/api/reset");
   renderState(data.state);
   showEmptyState();
-});
+}));
 
 els.ragSearchInput.addEventListener("input", () => renderRules(els.ragSearchInput.value));
 
 (async function init() {
   showEmptyState();
-  await refreshState();
+  await act(refreshState);
 })();

@@ -43,7 +43,7 @@
         <input
           type="text"
           id="chatInput"
-          placeholder="Book 4 for Maya at 19:00, block T3, or ask a rule..."
+          placeholder="Book 4 for Maya at 7pm, what's free for 10?, unblock T3, or ask a rule..."
           autocomplete="off"
         />
         <button type="submit" class="send-btn" aria-label="Send">
@@ -87,22 +87,24 @@
         <form class="popover-form" id="popBookForm">
           <input type="text" id="popGuestName" placeholder="Guest name" required />
           <div class="popover-row">
-            <input type="number" id="popParty" min="1" max="12" value="2" title="Party size" required />
+            <input type="number" id="popParty" min="1" max="20" value="2" title="Party size (1-20; over 8 combines tables)" required />
             <select id="popTime" aria-label="Start time"></select>
           </div>
           <button type="submit" class="popover-submit">Reserve table</button>
         </form>
 
-        <div class="popover-actions" id="popOccupiedActions" hidden>
-          <button type="button" class="popover-btn danger" id="btnPopCancel">Cancel booking</button>
+        <div class="popover-blocks" id="popBlocksList" hidden></div>
+
+        <div class="popover-actions" id="popActions">
+          <button type="button" class="popover-btn danger" id="btnPopCancel" hidden>Cancel booking</button>
           <button type="button" class="popover-btn" id="btnPopBlockToggle">Block table</button>
         </div>
 
         <form class="popover-form" id="popBlockForm" hidden>
           <input type="text" id="popBlockReason" placeholder="Block reason (e.g. broken leg)" value="broken leg" required />
           <div class="popover-row">
-            <input type="time" id="popBlockStart" value="17:00" step="900" required />
-            <input type="time" id="popBlockEnd" value="22:00" step="900" required />
+            <input type="time" id="popBlockStart" value="17:00" step="900" min="17:00" max="22:00" required />
+            <input type="time" id="popBlockEnd" value="22:00" step="900" min="17:00" max="22:00" required />
           </div>
           <button type="submit" class="popover-submit danger">Apply block (R8/R9)</button>
         </form>

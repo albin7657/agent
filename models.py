@@ -10,6 +10,7 @@ class Table:
 
 @dataclass(frozen=True)
 class Block:
+    id: str
     table_id: str
     start: int
     end: int
@@ -23,13 +24,19 @@ class Booking:
     name: str
     party: int
     start: int
-    table_id: str | None
+    table_ids: list[str] = field(default_factory=list)   # several ids = combined tables (R11)
     status: str = "confirmed"   # confirmed | needs_rebooking
+
+    @property
+    def table_id(self) -> str | None:
+        """Display form: 'T3', or 'T3+T5' for combined tables, or None if unseated."""
+        return "+".join(self.table_ids) if self.table_ids else None
 
 
 @dataclass
 class Decision:
-    kind: str           # confirmed | rejected | alternatives | moved | needs_rebooking
+    # confirmed | rejected | alternatives | moved | needs_rebooking | cancelled | updated | unblocked
+    kind: str
     subject: str        # who the decision is about
     trace: list[str]    # R10: every rule checked, in order
     booking: Booking | None = None

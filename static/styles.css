@@ -745,3 +745,25 @@ details.trace-toggle summary:hover { color: var(--text); }
   color: var(--text);
 }
 .popover-btn:hover { border-color: var(--border-hover); }
+
+/* Blocks listed inside the table popover (each with its own Unblock button) */
+.popover-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.popover-block-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(225, 29, 72, 0.06);
+  border: 1px solid rgba(225, 29, 72, 0.18);
+  color: var(--text);
+}
+.popover-block-item .mini-link { color: var(--rose); font-weight: 500; }
+.popover-actions.single { grid-template-columns: 1fr; }
+.popover-actions [hidden] { display: none; }
