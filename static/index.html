@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TableMind — Spatial Booking Agent</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span class="brand-name">TableMind</span>
+      <span class="brand-tag">RAG · R1–R10</span>
+    </div>
+    <nav class="top-actions">
+      <button class="nav-link" id="btnToggleBookings">Bookings <span class="count-pill" id="bookingCount">0</span></button>
+      <button class="nav-link" id="btnToggleRules">Rules</button>
+      <span class="nav-sep" aria-hidden="true"></span>
+      <button class="nav-link" id="btnDemo">Demo</button>
+      <button class="nav-link" id="btnDemoDisrupt">Disruptions</button>
+      <button class="nav-link muted" id="btnReset">Reset</button>
+    </nav>
+  </header>
+
+  <main class="stage-layout">
+    <!-- Left: Minimal Concierge Chat -->
+    <section class="chat-pane">
+      <div class="chat-scroll" id="chatMessages"></div>
+
+      <form class="composer" id="chatForm">
+        <input
+          type="text"
+          id="chatInput"
+          placeholder="Book 4 for Maya at 19:00, block T3, or ask a rule..."
+          autocomplete="off"
+        />
+        <button type="submit" class="send-btn" aria-label="Send">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </button>
+      </form>
+    </section>
+
+    <!-- Right: Interactive 3D Three.js Architectural Dining Room -->
+    <section class="spatial-pane">
+      <canvas id="floorCanvas"></canvas>
+
+      <div class="hud-top">
+        <div class="hud-title">
+          <span class="hud-label">Dining Room</span>
+          <span class="hud-window" id="windowLabel">19:00 – 20:30</span>
+        </div>
+        <div class="hud-controls">
+          <select id="timeSelect" class="hud-select" aria-label="Inspection time"></select>
+          <button class="hud-btn" id="btnResetCam" title="Reset 3D camera">Reset view</button>
+        </div>
+      </div>
+
+      <div class="hud-hover" id="hoverCard">
+        <span class="hover-id" id="hoverId">Floor</span>
+        <span class="hover-sep">·</span>
+        <span id="hoverDetail">Drag to orbit · Click any table to book or manage</span>
+      </div>
+
+      <!-- Minimal 3D Table Booking / Action Popover -->
+      <div class="table-popover" id="tablePopover" aria-hidden="true">
+        <div class="popover-head">
+          <div>
+            <span class="popover-id" id="popTableId">T1</span>
+            <span class="popover-seats" id="popTableSeats">2 seats</span>
+          </div>
+          <button class="icon-close" id="btnClosePopover" aria-label="Close">&times;</button>
+        </div>
+        <div class="popover-status" id="popTableStatus">Free at 19:00–20:30</div>
+
+        <form class="popover-form" id="popBookForm">
+          <input type="text" id="popGuestName" placeholder="Guest name" required />
+          <div class="popover-row">
+            <input type="number" id="popParty" min="1" max="12" value="2" title="Party size" required />
+            <select id="popTime" aria-label="Start time"></select>
+          </div>
+          <button type="submit" class="popover-submit">Reserve table</button>
+        </form>
+
+        <div class="popover-actions" id="popOccupiedActions" hidden>
+          <button type="button" class="popover-btn danger" id="btnPopCancel">Cancel booking</button>
+          <button type="button" class="popover-btn" id="btnPopBlockToggle">Block table</button>
+        </div>
+
+        <form class="popover-form" id="popBlockForm" hidden>
+          <input type="text" id="popBlockReason" placeholder="Block reason (e.g. broken leg)" value="broken leg" required />
+          <div class="popover-row">
+            <input type="time" id="popBlockStart" value="17:00" step="900" required />
+            <input type="time" id="popBlockEnd" value="22:00" step="900" required />
+          </div>
+          <button type="submit" class="popover-submit danger">Apply block (R8/R9)</button>
+        </form>
+      </div>
+
+      <div class="hud-legend">
+        <span><i class="dot free"></i>Free</span>
+        <span><i class="dot occupied"></i>Booked</span>
+        <span><i class="dot blocked"></i>Blocked</span>
+      </div>
+
+      <!-- Slide-over minimal drawer for Bookings -->
+      <div class="drawer" id="bookingsDrawer" aria-hidden="true">
+        <div class="drawer-head">
+          <span>Reservations &amp; Blocks</span>
+          <button class="icon-close" id="btnCloseBookings" aria-label="Close">&times;</button>
+        </div>
+        <div class="drawer-body" id="bookingsList"></div>
+      </div>
+
+      <!-- Slide-over minimal drawer for RAG Rules -->
+      <div class="drawer" id="rulesDrawer" aria-hidden="true">
+        <div class="drawer-head">
+          <span>Knowledge Base (RULES.md)</span>
+          <button class="icon-close" id="btnCloseRules" aria-label="Close">&times;</button>
+        </div>
+        <div class="drawer-search">
+          <input type="text" id="ragSearchInput" placeholder="Test RAG retrieval..." />
+        </div>
+        <div class="drawer-body" id="ragResults"></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
